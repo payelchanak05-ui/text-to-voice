@@ -1,0 +1,198 @@
+version: '3.8'
+
+services:
+  # ==================== NUXT 3 APPLICATION ====================
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: redcat-blog-audio-app
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      # Node Configuration
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 3000
+      
+      # Database Connection
+      DATABASE_URL: postgresql://redcat:redcat_secure_password_123@postgres:5432/redcat_blog_db
+      
+      # Redis Cache
+      REDIS_URL: redis://:redcat_redis_pass_123@redis:6379
+      
+      # Google Cloud Text-to-Speech
+      GOOGLE_CLOUD_API_KEY: ${GOOGLE_CLOUD_API_KEY:-}
+      GOOGLE_CLOUD_PROJECT_ID: ${GOOGLE_CLOUD_PROJECT_ID:-}
+      
+      # ElevenLabs AI Voice
+      ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY:-}
+      
+      # AWS Polly
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_REGION: ${AWS_REGION:-ap-south-1}
+      AWS_S3_BUCKET: ${AWS_S3_BUCKET:-redcat-audio-bucket}
+      
+      # OpenAI TTS
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      
+      # Application URLs
+      NUXT_PUBLIC_SITE_URL: ${NUXT_PUBLIC_SITE_URL:-http://localhost:3000}
+      NUXT_PUBLIC_API_BASE: ${NUXT_PUBLIC_API_BASE:-http://localhost:3000/api}
+      
+      # CDN Configuration
+      CDN_BASE_URL: ${CDN_BASE_URL:-http://localhost:3000/audio}
+      
+      # Security
+      JWT_SECRET: ${JWT_SECRET:-your_jwt_secret_change_in_production}
+      SESSION_SECRET: ${SESSION_SECRET:-your_session_secret_change_in_production}
+      
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - redcat-network
+    volumes:
+      - ./logs:/app/logs
+      - audio-files:/app/public/audio
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # ==================== POSTGRESQL DATABASE ====================
+  postgres:
+    image: postgres:16-alpine
+    container_name: redcat-postgres-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: redcat_blog_db
+      POSTGRES_USER: redcat
+      POSTGRES_PASSWORD: redcat_secure_password_123
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    ports:
+      - "5432:5432"
+    networks:
+      - redcat-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U redcat -d redcat_blog_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ==================== REDIS CACHE ====================
+  redis:
+    image: redis:7-alpine
+    container_name: redcat-redis-cache
+    restart: unless-stopped
+    command: >
+      redis-server
+      --appendonly yes
+      --requirepass redcat_redis_pass_123
+      --maxmemory 256mb
+      --maxmemory-policy allkeys-lru
+    volumes:
+      - redis-data:/data
+    ports:
+      - "6379:6379"
+    networks:
+      - redcat-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "--raw", "incr", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
+  # ==================== NGINX REVERSE PROXY ====================
+  nginx:
+    image: nginx:alpine
+    container_name: redcat-nginx-proxy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/ssl:/etc/nginx/ssl:ro
+      - ./nginx/logs:/var/log/nginx
+      - audio-files:/usr/share/nginx/html/audio:ro
+    depends_on:
+      - app
+    networks:
+      - redcat-network
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ==================== ADMINER (DATABASE ADMIN TOOL) ====================
+  adminer:
+    image: adminer:latest
+    container_name: redcat-adminer
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      ADMINER_DEFAULT_SERVER: postgres
+      ADMINER_DESIGN: nette
+    depends_on:
+      - postgres
+    networks:
+      - redcat-network
+
+  # ==================== REDIS COMMANDER (REDIS GUI) ====================
+  redis-commander:
+    image: rediscommander/redis-commander:latest
+    container_name: redcat-redis-commander
+    restart: unless-stopped
+    ports:
+      - "8081:8081"
+    environment:
+      REDIS_HOSTS: local:redis:6379:0:redcat_redis_pass_123
+    depends_on:
+      - redis
+    networks:
+      - redcat-network
+
+# ==================== NETWORKS ====================
+networks:
+  redcat-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
+
+# ==================== VOLUMES ====================
+volumes:
+  postgres-data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./data/postgres
+  
+  redis-data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./data/redis
+  
+  audio-files:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./public/audio
